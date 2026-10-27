@@ -3,7 +3,7 @@ Plotting configuration for template histograms.
 """
 
 from pathlib import Path
-from typing import Optional
+from typing import List, Optional
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 
@@ -11,6 +11,57 @@ REPO_ROOT = Path(__file__).resolve().parent.parent
 DEFAULT_TEMPLATE_INPUT_DIR = REPO_ROOT / "condor" / "output" / "templates" / "merged"
 OUTPUT_PLOTS_DIR = REPO_ROOT / "output" / "plots"
 OUTPUT_PLOTS_DIR.mkdir(parents=True, exist_ok=True)
+
+# Data-taking periods that the --year argument accepts. A plain year is looked up
+# directly in filelists/xsecs.py's int_lumi; a combined period names the years whose
+# merged templates were hadd-ed together. merge_templates.py already scaled each
+# year's MC by that year's luminosity before the hadd, so the summed templates are
+# normalized to the summed luminosity and need no further rescaling here.
+# Keep in step with fitting/make_config.py's FIT_YEARS.
+COMBINED_PERIODS = {
+    "Run3": ["2024", "2025"],
+}
+
+# Year text on the CMS header, for periods whose directory name is not the label we
+# want to show ("Run3" -> "2024+2025"). Plain years are used as-is.
+PERIOD_LABELS = {
+    "Run3": "2024+2025",
+}
+
+# What "{year}" in a PROCESSES file name expands to. The per-year data merges carry
+# the year (templates_JetMET2024.root), but the combined Run3 merge is year-agnostic
+# (templates_JetMET.root), so a combined period substitutes an empty token.
+PERIOD_FILE_TAGS = {
+    "Run3": "",
+}
+
+
+def get_period_years(period: str) -> List[str]:
+    """The individual data-taking years a --year argument covers."""
+    return list(COMBINED_PERIODS.get(period, [period]))
+
+
+def get_period_label(period: str) -> str:
+    """Year text shown on the CMS header for this period."""
+    return PERIOD_LABELS.get(period, period)
+
+
+def get_period_file_tag(period: str) -> str:
+    """What "{year}" in a PROCESSES file name expands to for this period."""
+    return PERIOD_FILE_TAGS.get(period, period)
+
+
+def get_default_output_dir(period: str) -> Path:
+    """
+    Where a period's plots go by default.
+
+    The combined period owns the top-level plot directory, since it is the headline
+    result; each individual year gets its own subdirectory next to it.
+    """
+    if period in COMBINED_PERIODS:
+        return OUTPUT_PLOTS_DIR
+    return OUTPUT_PLOTS_DIR / period
+
 
 # Histogram names to plot and their metadata
 # Each histogram can define:
@@ -216,7 +267,12 @@ CMS_COLORS = {
 PROCESSES = {
     "data": {
         "type": "data",
-        "file": "templates_JetMET2024.root",
+        # "{year}" is substituted with the period's file tag (get_period_file_tag) in
+        # cli.py. The per-year data merge carries the year (merge_templates.py groups
+        # JetMET*_<year>* into templates_JetMET<year>.root) while the combined Run3
+        # merge is templates_JetMET.root; the MC names are year-agnostic either way
+        # because each period's templates live in their own directory.
+        "file": "templates_JetMET{year}.root",
         "label": "Data",
         "color": "black"
     },

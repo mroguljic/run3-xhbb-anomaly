@@ -1,0 +1,248 @@
+{
+ "schema_version": 2,
+ "description": "H-candidate GloParT Xbb-vs-QCD efficiency SF, 2024",
+ "corrections": [
+  {
+   "name": "xbb_sf",
+   "version": 1,
+   "description": "BTV high-pT Z->bb calibration (2024 measurement). Genuine X->bb jets only. Xbb >= 0.95 and pT >= 400 measured; pT 300-400 uses 400-500 with doubled uncertainty; Xbb 0.5-0.95 unmeasured, SF 1 without uncertainty.",
+   "inputs": [
+    {
+     "name": "systematic",
+     "type": "string",
+     "description": "nominal, up, down"
+    },
+    {
+     "name": "h_pt",
+     "type": "real",
+     "description": "h_cand_pt_nom [GeV]"
+    },
+    {
+     "name": "h_xbb",
+     "type": "real",
+     "description": "h_cand_xbb"
+    }
+   ],
+   "output": {
+    "name": "weight",
+    "type": "real"
+   },
+   "data": {
+    "nodetype": "category",
+    "input": "systematic",
+    "content": [
+     {
+      "key": "nominal",
+      "value": {
+       "nodetype": "binning",
+       "input": "h_pt",
+       "edges": [
+        300.0,
+        400.0,
+        500.0,
+        14000.0
+       ],
+       "content": [
+        {
+         "nodetype": "binning",
+         "input": "h_xbb",
+         "edges": [
+          0.5,
+          0.95,
+          0.975,
+          0.99,
+          1.0
+         ],
+         "content": [
+          1.0,
+          0.91,
+          0.88,
+          0.92
+         ],
+         "flow": "clamp"
+        },
+        {
+         "nodetype": "binning",
+         "input": "h_xbb",
+         "edges": [
+          0.5,
+          0.95,
+          0.975,
+          0.99,
+          1.0
+         ],
+         "content": [
+          1.0,
+          0.91,
+          0.88,
+          0.92
+         ],
+         "flow": "clamp"
+        },
+        {
+         "nodetype": "binning",
+         "input": "h_xbb",
+         "edges": [
+          0.5,
+          0.95,
+          0.975,
+          0.99,
+          1.0
+         ],
+         "content": [
+          1.0,
+          0.86,
+          1.02,
+          0.95
+         ],
+         "flow": "clamp"
+        }
+       ],
+       "flow": "clamp"
+      }
+     },
+     {
+      "key": "up",
+      "value": {
+       "nodetype": "binning",
+       "input": "h_pt",
+       "edges": [
+        300.0,
+        400.0,
+        500.0,
+        14000.0
+       ],
+       "content": [
+        {
+         "nodetype": "binning",
+         "input": "h_xbb",
+         "edges": [
+          0.5,
+          0.95,
+          0.975,
+          0.99,
+          1.0
+         ],
+         "content": [
+          1.0,
+          1.15,
+          1.06,
+          1.08
+         ],
+         "flow": "clamp"
+        },
+        {
+         "nodetype": "binning",
+         "input": "h_xbb",
+         "edges": [
+          0.5,
+          0.95,
+          0.975,
+          0.99,
+          1.0
+         ],
+         "content": [
+          1.0,
+          1.03,
+          0.97,
+          1.0
+         ],
+         "flow": "clamp"
+        },
+        {
+         "nodetype": "binning",
+         "input": "h_xbb",
+         "edges": [
+          0.5,
+          0.95,
+          0.975,
+          0.99,
+          1.0
+         ],
+         "content": [
+          1.0,
+          1.0,
+          1.1400000000000001,
+          1.03
+         ],
+         "flow": "clamp"
+        }
+       ],
+       "flow": "clamp"
+      }
+     },
+     {
+      "key": "down",
+      "value": {
+       "nodetype": "binning",
+       "input": "h_pt",
+       "edges": [
+        300.0,
+        400.0,
+        500.0,
+        14000.0
+       ],
+       "content": [
+        {
+         "nodetype": "binning",
+         "input": "h_xbb",
+         "edges": [
+          0.5,
+          0.95,
+          0.975,
+          0.99,
+          1.0
+         ],
+         "content": [
+          1.0,
+          0.71,
+          0.72,
+          0.8
+         ],
+         "flow": "clamp"
+        },
+        {
+         "nodetype": "binning",
+         "input": "h_xbb",
+         "edges": [
+          0.5,
+          0.95,
+          0.975,
+          0.99,
+          1.0
+         ],
+         "content": [
+          1.0,
+          0.81,
+          0.8,
+          0.8600000000000001
+         ],
+         "flow": "clamp"
+        },
+        {
+         "nodetype": "binning",
+         "input": "h_xbb",
+         "edges": [
+          0.5,
+          0.95,
+          0.975,
+          0.99,
+          1.0
+         ],
+         "content": [
+          1.0,
+          0.74,
+          0.92,
+          0.8799999999999999
+         ],
+         "flow": "clamp"
+        }
+       ],
+       "flow": "clamp"
+      }
+     }
+    ]
+   }
+  }
+ ]
+}

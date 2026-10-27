@@ -41,6 +41,8 @@ from plotting.config import (
     REGION_TEXT_POSITION,
     REGION_TEXT_BBOX,
     get_region_text,
+    get_period_label,
+    get_period_years,
     LEGEND_NCOL,
     Y_AUTO_RANGE,
     Y_PEAK_FRACTION,
@@ -51,16 +53,19 @@ from plotting.config import (
 from filelists.xsecs import get_int_lumi
 
 
-def get_lumi_fb(year: Optional[str]) -> Optional[float]:
+def get_lumi_fb(period: Optional[str]) -> Optional[float]:
     """
     Integrated luminosity in /fb for the CMS label, or None if unknown.
 
+    A combined period (e.g. "Run3") sums the luminosity of the years it covers, which
+    is the right normalization for its templates: merge_templates.py scaled each year's
+    MC by that year's luminosity before the years were hadd-ed together.
     xsecs.int_lumi is in /pb, while mplhep's CMS label expects /fb.
     """
-    if not year:
+    if not period:
         return None
     try:
-        return get_int_lumi(year) / 1000.0
+        return sum(get_int_lumi(year) for year in get_period_years(period)) / 1000.0
     except ValueError as e:
         print(f"  WARNING: no luminosity for the CMS label ({e})")
         return None
@@ -138,7 +143,7 @@ def plot_histogram(
         nice_label: Nice LaTeX label for x-axis
         histogram_data: Dict mapping process keys to (bin_centers, bin_contents, bin_errors, bin_edges)
         output_dir: Directory to save plots
-        year: Optional year label
+        year: Optional data-taking period ("2024", "Run3", ...) for the CMS label
         blind_data: Whether to hide data points for this histogram
         log_y: Whether to use logarithmic y-axis scale
         x_range: Optional (xmin, xmax) for x-axis limits
@@ -368,7 +373,7 @@ def plot_histogram(
         data=has_data,
         lumi=get_lumi_fb(year),
         lumi_format="{0:.0f}",
-        year=year if year else "",
+        year=get_period_label(year) if year else "",
         com=13.6,
         fontsize=tuple(scale * base_fontsize for scale in CMS_LABEL_FONTSCALES),
     )
@@ -407,7 +412,7 @@ def plot_all_histograms(
     Args:
         histogram_data: Output from utils.read_histograms_from_files()
         output_dir: Directory to save plots (default: OUTPUT_PLOTS_DIR)
-        year: Optional year label
+        year: Optional data-taking period ("2024", "Run3", ...) for the CMS label
     """
     if output_dir is None:
         output_dir = OUTPUT_PLOTS_DIR

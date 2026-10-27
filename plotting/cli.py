@@ -3,6 +3,7 @@
 CLI for plotting template histograms.
 
 Examples:
+    python3 plotting/cli.py --year Run3
     python3 plotting/cli.py --year 2024
     python3 plotting/cli.py --year 2024 --output-dir output/plots/2024
     python3 plotting/cli.py --year 2024 --processes QCD TT data
@@ -15,7 +16,15 @@ from typing import Dict, List, Optional, Tuple
 
 sys.path.insert(0, str(Path(__file__).parent.parent))
 
-from plotting.config import HISTOGRAMS_TO_PLOT, PROCESSES, OUTPUT_PLOTS_DIR, DEFAULT_TEMPLATE_INPUT_DIR
+from plotting.config import (
+    HISTOGRAMS_TO_PLOT,
+    PROCESSES,
+    COMBINED_PERIODS,
+    DEFAULT_TEMPLATE_INPUT_DIR,
+    get_default_output_dir,
+    get_period_file_tag,
+    get_period_years,
+)
 from plotting.utils import read_histograms_from_files
 from plotting.template_plotter import plot_all_histograms
 
@@ -27,6 +36,7 @@ def parse_args() -> argparse.Namespace:
         formatter_class=argparse.RawDescriptionHelpFormatter,
         epilog="""
 Examples:
+  python3 plotting/cli.py --year Run3
   python3 plotting/cli.py --year 2024
   python3 plotting/cli.py --year 2024 --output-dir custom/plots
   python3 plotting/cli.py --year 2024 --processes QCD TT data
@@ -35,7 +45,8 @@ Examples:
     parser.add_argument(
         "--year",
         required=True,
-        help="Data year for the template files",
+        help="Data-taking period for the template files: a single year (2024, 2025) or "
+             f"a combination of years ({', '.join(COMBINED_PERIODS)})",
     )
     parser.add_argument(
         "--input-dir",
@@ -48,7 +59,8 @@ Examples:
         "--output-dir",
         type=Path,
         default=None,
-        help="Output directory for plots (default: output/plots)",
+        help="Output directory for plots (default: output/plots for a combined period, "
+             "output/plots/<year> for a single year)",
     )
     parser.add_argument(
         "--processes",
@@ -67,6 +79,7 @@ Examples:
 def discover_template_files(
     input_dir: Path,
     pattern: str,
+    year: str,
     requested_processes: Optional[List[str]] = None,
 ) -> Dict[str, str]:
     """
@@ -75,6 +88,8 @@ def discover_template_files(
     Args:
         input_dir: Directory containing template files
         pattern: Glob pattern to match files (unused, kept for compatibility)
+        year: Data-taking period, whose file tag is substituted into any "{year}"
+            in a configured filename (see plotting.config.get_period_file_tag)
         requested_processes: If provided, only return these processes
 
     Returns:
@@ -93,7 +108,7 @@ def discover_template_files(
         if requested_processes and process_key not in requested_processes:
             continue
 
-        file_path = input_dir / process_config["file"]
+        file_path = input_dir / process_config["file"].format(year=get_period_file_tag(year))
         if not file_path.exists():
             missing_files.append(f"{process_key}: {file_path}")
         else:
@@ -115,17 +130,20 @@ def main() -> int:
     """CLI entrypoint."""
     args = parse_args()
 
-    # Merged templates are namespaced by year (2024 and 2025 share the same MC, so
+    # Merged templates are namespaced by period (2024 and 2025 share the same MC, so
     # the per-process filenames collide), so the default input dir depends on --year.
+    # The combined "Run3" directory holds the per-year merges hadd-ed together.
     if args.input_dir is None:
         args.input_dir = DEFAULT_TEMPLATE_INPUT_DIR / args.year
+    if args.output_dir is None:
+        args.output_dir = get_default_output_dir(args.year)
 
     print("=" * 80)
     print("Template Histogram Plotter")
     print("=" * 80)
-    print(f"Year:         {args.year}")
+    print(f"Period:       {args.year} ({' + '.join(get_period_years(args.year))})")
     print(f"Input dir:    {args.input_dir}")
-    print(f"Output dir:   {args.output_dir or OUTPUT_PLOTS_DIR}")
+    print(f"Output dir:   {args.output_dir}")
     print(f"File pattern: {args.pattern}")
     if args.processes:
         print(f"Processes:    {', '.join(args.processes)}")
@@ -137,6 +155,7 @@ def main() -> int:
         file_dict = discover_template_files(
             input_dir=args.input_dir,
             pattern=args.pattern,
+            year=args.year,
             requested_processes=args.processes,
         )
         print(f"Found {len(file_dict)} process files:")
@@ -161,10 +180,9 @@ def main() -> int:
         print(f"Successfully read {len(histogram_data)} processes")
 
         # Plot
-        output_dir = args.output_dir if args.output_dir else OUTPUT_PLOTS_DIR
         plot_all_histograms(
             histogram_data=histogram_data,
-            output_dir=output_dir,
+            output_dir=args.output_dir,
             year=args.year,
         )
 

@@ -16,3 +16,7 @@ tagger_studies/roc/*
 fitting/output/
 LundReweighting
 lund/output/
+investigation/
+trigger_studies/hists/
+trigger_studies/plots/
+trigger_studies/sf/plots/

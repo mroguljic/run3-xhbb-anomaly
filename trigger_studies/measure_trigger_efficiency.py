@@ -1,4 +1,4 @@
-"""Measurement of the analysis trigger efficiency and data/MC SF.
+"""Measurement of the analysis trigger efficiency and data/MC SF, per data-taking year.
 
 Reads the trigeff_* histogram pairs booked by selection_and_templating.py,
 book_trigger_efficiency_histograms(), from merged template files, computes:
@@ -8,9 +8,19 @@ book_trigger_efficiency_histograms(), from merged template files, computes:
     direct 2D trigeff_or measurement
   - data/MC scale factors per trigger
 
+Each year is measured independently, from its own merged template directory
+(condor/output/templates/merged/<year>): the data is genuinely different (2025 is
+expected to be less efficient because of detector degradation) while the MC is the same
+Summer24 simulation in both years, so the SFs have to be derived and applied per year.
+The two years' MC is the 1:1 event-number split of that shared sample
+(cuts.MC_YEAR_SPLIT), so the per-year measurements are statistically independent.
+
+The combined "Run3" merge is deliberately not a supported input: a luminosity-weighted
+average over two different detector conditions is not a correction one can apply.
+
 Usage:
-  anomaly_exec trigger_studies/measure_trigger_efficiency.py \
-      --templates-dir condor/output/templates/merged
+  anomaly_exec trigger_studies/measure_trigger_efficiency.py
+  anomaly_exec trigger_studies/measure_trigger_efficiency.py --years 2024
 """
 import argparse
 import os
@@ -25,7 +35,8 @@ import matplotlib.pyplot as plt
 import mplhep as hep
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
-from filelists.xsecs import int_lumi
+from condor.config import get_local_merged_templates_dir
+from filelists.xsecs import get_int_lumi
 
 hep.style.use("CMS")
 
@@ -35,17 +46,24 @@ hep.style.use("CMS")
 # suppress it rather than emitting it hundreds of times.
 ROOT.gErrorIgnoreLevel = ROOT.kError
 
-CMS_LABEL_KWARGS = dict(
-    text="WiP", data=True, year=2024, com=13.6,
-    lumi=int_lumi["2024"] / 1000.0, lumi_format="{0:.0f}",
-)
+DEFAULT_YEARS = ["2024", "2025"]
 
-DATA_FILE = "templates_Muon2024.root"
+# Colors separating the years wherever several of them share a panel
+YEAR_COLORS = {"2024": "black", "2025": "#cc3311"}
+
+# The data is measured on the Muon PD (cuts.REFERENCE_TRIGGER); the per-year data merge
+# carries the year in its name, while the MC merges are year-agnostic inside a year's
+# directory (the year is in the directory instead).
+DATA_FILE = "templates_Muon{year}.root"
 MC_FILES = {
     "QCD": "templates_QCD.root",
     "TT": "templates_TT.root",
     "signal MX2500_MY400": "templates_MX2500_MY400.root",
 }
+
+# MC process whose SF is overlaid between years in the year-comparison figures. Showing
+# every process for every year at once is unreadable, so the comparison picks one.
+DEFAULT_COMPARISON_PROCESS = "QCD"
 
 # Used in titles/legends
 DIJET_TRIGGER_SHORT = "AK8DiPFJet250_250_SD40"
@@ -62,14 +80,51 @@ M_JJ_REBIN = 2
 SCORE_REBIN = 50
 CLOSURE_MIN_EFFECTIVE_ENTRIES = 50
 
+# The four 1D efficiency measurements, each produced per year and then compared between
+# years. Keeping them in one list keeps the per-year and comparison figures in step.
+# (basename, total key, pass key, x label, legend title)
+OR_LEGEND_TITLE = f"{DIJET_TRIGGER_SHORT}\nOR {PNETBB_TRIGGER_SHORT}"
+MEASUREMENTS = [
+    ("dijet_efficiency_sf", "dijet_total", "dijet_pass",
+     "$m_{jj}$ [GeV]", DIJET_TRIGGER_SHORT),
+    ("pnetbb_efficiency_sf", "pnetbb_total", "pnetbb_pass",
+     "h candidate Xbb", f"{PNETBB_TRIGGER_SHORT}\nand not {DIJET_TRIGGER_SHORT}"),
+    ("or_efficiency_sf_mjj", "or_mjj_total", "or_mjj_pass",
+     "$m_{jj}$ [GeV]", OR_LEGEND_TITLE),
+    ("or_efficiency_sf_xbb", "or_xbb_total", "or_xbb_pass",
+     "h candidate Xbb", OR_LEGEND_TITLE),
+]
 
-def get_rebinned(f, key, rebin):
+
+def cms_label_kwargs(year):
+    """CMS header arguments for a single year's figure."""
+    return dict(
+        text="WiP", data=True, year=year, com=13.6,
+        lumi=get_int_lumi(year) / 1000.0, lumi_format="{0:.0f}",
+    )
+
+
+def comparison_cms_label_kwargs(years):
+    """CMS header arguments for a figure overlaying several years.
+
+    No year text: the years are already distinguished in the legend, and repeating them
+    in the header only invites reading the figure as a single combined measurement. The
+    luminosity is the sum over the overlaid years. year must be None rather than "" --
+    mplhep renders the year as f", {year}" and only omits the comma for None.
+    """
+    return dict(
+        text="WiP", data=True, year=None, com=13.6,
+        lumi=sum(get_int_lumi(y) for y in years) / 1000.0, lumi_format="{0:.0f}",
+    )
+
+
+def get_rebinned(f, key, rebin, tag):
     """Fetch a trigeff histogram by key and rebin it."""
     name = HIST_NAMES[key]
     h = f.Get(name)
     if not h:
         raise RuntimeError(f"missing histogram {name} in {f.GetName()}")
-    h = h.Clone(f"{name}_clone_{f.GetName()}")
+    h = h.Clone(f"{name}_clone_{tag}")
     h.SetDirectory(0)
     h.Rebin(rebin)
     return h
@@ -97,6 +152,28 @@ def efficiency(total, passed):
     return x, eff, lo, hi
 
 
+def efficiency_curve(hists, total_key, pass_key):
+    """(x, eff, err_low, err_high, symmetrised err) for one measurement of one process."""
+    x, eff, lo, hi = efficiency(hists[total_key], hists[pass_key])
+    err = [(h - l) / 2 for l, h in zip(lo, hi)]
+    return x, eff, lo, hi, err
+
+
+def scale_factor_curve(x_data, eff_data, err_data, x_mc, eff_mc, err_mc):
+    """Data/MC scale factor, matching the two curves bin center by bin center."""
+    sf_x, sf_y, sf_err = [], [], []
+    for xd, ed, e_d in zip(x_data, eff_data, err_data):
+        if ed <= 0:
+            continue
+        j = min(range(len(x_mc)), key=lambda k: abs(x_mc[k] - xd))
+        if abs(x_mc[j] - xd) < 1e-6 and eff_mc[j] > 0:
+            sf = ed / eff_mc[j]
+            sf_x.append(xd)
+            sf_y.append(sf)
+            sf_err.append(sf * ((e_d / ed) ** 2 + (err_mc[j] / eff_mc[j]) ** 2) ** 0.5)
+    return sf_x, sf_y, sf_err
+
+
 def project(h2, axis, rebin, name):
     """1D projection of a 2D trigeff_or histogram, rebinned to match the 1D measurements."""
     h = h2.ProjectionX(name) if axis == "x" else h2.ProjectionY(name)
@@ -105,19 +182,24 @@ def project(h2, axis, rebin, name):
     return h
 
 
-def load_process(path):
+def load_process(path, tag):
+    """Load one process's trigeff histograms.
+
+    `tag` must be unique across every process AND year loaded in one run, since the
+    merged MC file names repeat between years (only the directory differs) and the
+    clones/projections below are named after it.
+    """
     f = ROOT.TFile.Open(path)
     if not f or f.IsZombie():
         raise RuntimeError(f"cannot open {path}")
-    dijet_total = get_rebinned(f, "dijet_total", M_JJ_REBIN)
-    dijet_pass = get_rebinned(f, "dijet_pass", M_JJ_REBIN)
-    pnetbb_total = get_rebinned(f, "pnetbb_total", SCORE_REBIN)
-    pnetbb_pass = get_rebinned(f, "pnetbb_pass", SCORE_REBIN)
+    dijet_total = get_rebinned(f, "dijet_total", M_JJ_REBIN, tag)
+    dijet_pass = get_rebinned(f, "dijet_pass", M_JJ_REBIN, tag)
+    pnetbb_total = get_rebinned(f, "pnetbb_total", SCORE_REBIN, tag)
+    pnetbb_pass = get_rebinned(f, "pnetbb_pass", SCORE_REBIN, tag)
     or_total = f.Get("trigeff_or_total")
     or_pass = f.Get("trigeff_or_pass")
     or_total.SetDirectory(0)
     or_pass.SetDirectory(0)
-    tag = os.path.basename(path).replace(".root", "")
     hists = {
         "dijet_total": dijet_total, "dijet_pass": dijet_pass,
         "pnetbb_total": pnetbb_total, "pnetbb_pass": pnetbb_pass,
@@ -154,7 +236,7 @@ def effective_entries(hist, ix, iy):
     return (content / error) ** 2
 
 
-def closure_test(hists, label):
+def closure_test(hists, label, tag):
     """Test the factorisation behind the decomposed eff_OR against the direct 2D measurement.
 
     eff_OR = eff_dijet + (1-eff_dijet)*eff_pnetbb_given_not_dijet
@@ -175,8 +257,8 @@ def closure_test(hists, label):
         return
 
     # Rebin the 2D histogram to exactly the 1D projections' binning
-    or_total = hists["or_total"].Clone(f"or_total_closure_{label}")
-    or_pass = hists["or_pass"].Clone(f"or_pass_closure_{label}")
+    or_total = hists["or_total"].Clone(f"or_total_closure_{tag}")
+    or_pass = hists["or_pass"].Clone(f"or_pass_closure_{tag}")
     or_total.RebinX(M_JJ_REBIN)
     or_pass.RebinX(M_JJ_REBIN)
     or_total.RebinY(SCORE_REBIN)
@@ -233,44 +315,38 @@ def closure_test(hists, label):
           f"max|diff|={np.abs(diffs).max():.3f}")
 
 
-def plot_efficiency(ax, x, eff, lo, hi, label, **kwargs):
+def plot_efficiency(ax, x, eff, lo, hi, label, fmt="o-", **kwargs):
     yerr_lo = [e - l for e, l in zip(eff, lo)]
     yerr_hi = [h - e for e, h in zip(eff, hi)]
-    ax.errorbar(x, eff, yerr=[yerr_lo, yerr_hi], label=label, fmt="o-", markersize=4, **kwargs)
+    ax.errorbar(x, eff, yerr=[yerr_lo, yerr_hi], label=label, fmt=fmt, markersize=4, **kwargs)
 
 
 def plot_trigger_efficiency_and_sf(data_hists, mc_hists, total_key, pass_key, x_label,
-                                    legend_title, out_path):
+                                    legend_title, out_path, year):
     """One turn-on-curve figure (efficiency + ratio panels) for a single trigger path."""
     fig, (ax1, ax2) = plt.subplots(2, 1, figsize=(8, 8), sharex=True,
                                     gridspec_kw={"height_ratios": [3, 1]})
-    hep.cms.label(ax=ax1, **CMS_LABEL_KWARGS)
+    hep.cms.label(ax=ax1, **cms_label_kwargs(year))
 
-    x_data, eff_data, lo_data, hi_data = efficiency(data_hists[total_key], data_hists[pass_key])
-    plot_efficiency(ax1, x_data, eff_data, lo_data, hi_data, "Data (Muon2024)", color="black")
-    err_data = [(h - l) / 2 for l, h in zip(lo_data, hi_data)]
+    x_data, eff_data, lo_data, hi_data, err_data = efficiency_curve(
+        data_hists, total_key, pass_key)
+    plot_efficiency(ax1, x_data, eff_data, lo_data, hi_data, f"Data (Muon{year})",
+                    color="black")
 
-    mc_effs = {}
+    mc_curves = {}
     for label, hists in mc_hists.items():
-        x_mc, eff_mc, lo_mc, hi_mc = efficiency(hists[total_key], hists[pass_key])
+        x_mc, eff_mc, lo_mc, hi_mc, err_mc = efficiency_curve(hists, total_key, pass_key)
         plot_efficiency(ax1, x_mc, eff_mc, lo_mc, hi_mc, label)
-        err_mc = [(h - l) / 2 for l, h in zip(lo_mc, hi_mc)]
-        mc_effs[label] = (x_mc, eff_mc, err_mc)
+        mc_curves[label] = (x_mc, eff_mc, err_mc)
 
     ax1.set_ylabel("Efficiency", fontsize=20)
     ax1.legend(fontsize=13, title=legend_title, title_fontsize=13, loc="lower right")
     ax1.set_ylim(0, 1.05)
     ax1.tick_params(labelsize=16)
 
-    for label, (x_mc, eff_mc, err_mc) in mc_effs.items():
-        sf_x, sf_y, sf_err = [], [], []
-        for xd, ed, e_d in zip(x_data, eff_data, err_data):
-            j = min(range(len(x_mc)), key=lambda k: abs(x_mc[k] - xd))
-            if abs(x_mc[j] - xd) < 1e-6 and eff_mc[j] > 0:
-                sf = ed / eff_mc[j]
-                sf_x.append(xd)
-                sf_y.append(sf)
-                sf_err.append(sf * ((e_d / ed) ** 2 + (err_mc[j] / eff_mc[j]) ** 2) ** 0.5)
+    for label, (x_mc, eff_mc, err_mc) in mc_curves.items():
+        sf_x, sf_y, sf_err = scale_factor_curve(
+            x_data, eff_data, err_data, x_mc, eff_mc, err_mc)
         ax2.errorbar(sf_x, sf_y, yerr=sf_err, fmt="o-", markersize=4, label=label)
     ax2.axhline(1.0, color="gray", linestyle="--", linewidth=1)
     ax2.set_ylabel("Ratio", fontsize=20)
@@ -279,12 +355,63 @@ def plot_trigger_efficiency_and_sf(data_hists, mc_hists, total_key, pass_key, x_
     ax2.tick_params(labelsize=16)
     fig.tight_layout()
     fig.savefig(out_path, dpi=150)
+    plt.close(fig)
     print(f"Saved {out_path}")
 
 
-def plot_2d_efficiency_map(hists, colorbar_label, out_path):
+def plot_year_comparison(per_year, total_key, pass_key, x_label, legend_title, out_path,
+                         mc_label):
+    """Overlay the years: data and MC efficiency on top, each year's data/MC SF below.
+
+    Only one MC process is shown, because the MC is the same Summer24 sample in both
+    years (split 1:1) -- any year-to-year movement in the SF comes from the data.
+    """
+    years = list(per_year)
+    fig, (ax1, ax2) = plt.subplots(2, 1, figsize=(8, 8), sharex=True,
+                                    gridspec_kw={"height_ratios": [3, 1]})
+    hep.cms.label(ax=ax1, **comparison_cms_label_kwargs(years))
+
+    for year in years:
+        color = YEAR_COLORS.get(year)
+        data_hists, mc_hists = per_year[year]
+        x_data, eff_data, lo_data, hi_data, err_data = efficiency_curve(
+            data_hists, total_key, pass_key)
+        plot_efficiency(ax1, x_data, eff_data, lo_data, hi_data,
+                        f"Data {year}", color=color)
+
+        if mc_label not in mc_hists:
+            continue
+        x_mc, eff_mc, lo_mc, hi_mc, err_mc = efficiency_curve(
+            mc_hists[mc_label], total_key, pass_key)
+        plot_efficiency(ax1, x_mc, eff_mc, lo_mc, hi_mc, f"{mc_label} {year}",
+                        fmt="s--", color=color, markerfacecolor="none")
+
+        sf_x, sf_y, sf_err = scale_factor_curve(
+            x_data, eff_data, err_data, x_mc, eff_mc, err_mc)
+        ax2.errorbar(sf_x, sf_y, yerr=sf_err, fmt="o-", markersize=4, color=color,
+                     label=year)
+
+    ax1.set_ylabel("Efficiency", fontsize=20)
+    ax1.legend(fontsize=13, title=legend_title, title_fontsize=13, loc="lower right")
+    ax1.set_ylim(0, 1.05)
+    ax1.tick_params(labelsize=16)
+
+    ax2.axhline(1.0, color="gray", linestyle="--", linewidth=1)
+    ax2.set_ylabel(f"SF ({mc_label})", fontsize=17)
+    ax2.set_xlabel(x_label, fontsize=20)
+    ax2.set_ylim(0.5, 1.5)
+    ax2.tick_params(labelsize=16)
+    ax2.legend(fontsize=13, ncol=len(years), loc="lower right")
+    fig.tight_layout()
+    fig.savefig(out_path, dpi=150)
+    plt.close(fig)
+    print(f"Saved {out_path}")
+
+
+def plot_2d_efficiency_map(hists, colorbar_label, out_path, year, tag):
     """2D map of the direct (non-decomposed) OR efficiency vs (m_jj, h_cand_xbb)."""
-    total, passed = hists["or_total"].Clone(), hists["or_pass"].Clone()
+    total = hists["or_total"].Clone(f"or_total_2dmap_{tag}")
+    passed = hists["or_pass"].Clone(f"or_pass_2dmap_{tag}")
     # rebin h_cand_xbb (1000 bins) down to a readable resolution; keep m_jj as-is
     total.RebinY(SCORE_REBIN)
     passed.RebinY(SCORE_REBIN)
@@ -309,69 +436,89 @@ def plot_2d_efficiency_map(hists, colorbar_label, out_path):
     ax.set_ylabel("h candidate Xbb", fontsize=20)
     ax.tick_params(labelsize=16)
     fig.tight_layout()
-    hep.cms.label(ax=ax, **CMS_LABEL_KWARGS)
+    hep.cms.label(ax=ax, **cms_label_kwargs(year))
     fig.savefig(out_path, dpi=150)
+    plt.close(fig)
     print(f"Saved {out_path}")
+
+
+def load_year(year, templates_dir):
+    """Load the data and MC trigeff histograms for one year."""
+    data_path = os.path.join(templates_dir, DATA_FILE.format(year=year))
+    print(f"Loading data: {data_path}")
+    data_hists = load_process(data_path, f"data_{year}")
+
+    mc_hists = {}
+    for label, fname in MC_FILES.items():
+        path = os.path.join(templates_dir, fname)
+        if not os.path.exists(path):
+            print(f"  [skip] {path} not found")
+            continue
+        mc_hists[label] = load_process(path, f"{fname}_{year}")
+    return data_hists, mc_hists
+
+
+def process_year(year, data_hists, mc_hists, out_dir):
+    """Closure test and the full set of single-year figures."""
+    os.makedirs(out_dir, exist_ok=True)
+
+    print(f"\n=== {year}: closure test, eff_OR direct (2D) vs decomposition ===")
+    closure_test(data_hists, f"{year} data (Muon{year})", f"data_{year}")
+    for label, hists in mc_hists.items():
+        closure_test(hists, f"{year} {label}", f"{label.replace(' ', '_')}_{year}")
+
+    for basename, total_key, pass_key, x_label, legend_title in MEASUREMENTS:
+        plot_trigger_efficiency_and_sf(
+            data_hists, mc_hists, total_key, pass_key, x_label, legend_title,
+            os.path.join(out_dir, f"{basename}.png"), year,
+        )
+
+    plot_2d_efficiency_map(
+        data_hists, f"Data trigger efficiency ({year})",
+        os.path.join(out_dir, "or_efficiency_2d_data.png"), year, f"data_{year}",
+    )
+    if "QCD" in mc_hists:
+        plot_2d_efficiency_map(
+            mc_hists["QCD"], f"QCD trigger efficiency ({year})",
+            os.path.join(out_dir, "or_efficiency_2d_qcd.png"), year, f"qcd_{year}",
+        )
 
 
 def main():
     parser = argparse.ArgumentParser()
-    parser.add_argument("--templates-dir", default="condor/output/templates/merged")
-    parser.add_argument("--out-dir", default="trigger_studies/plots")
+    parser.add_argument("--years", nargs="+", default=DEFAULT_YEARS,
+                        help="Data-taking years to measure, each read from its own merged "
+                             f"template directory (default: {' '.join(DEFAULT_YEARS)})")
+    parser.add_argument("--templates-base-dir", default=None,
+                        help="Parent of the per-year merged template directories "
+                             "(default: condor/config.get_local_merged_templates_dir)")
+    parser.add_argument("--out-dir", default="trigger_studies/plots",
+                        help="Plots are written to <out-dir>/<year>, and the year "
+                             "comparison to <out-dir>/comparison")
+    parser.add_argument("--comparison-process", default=DEFAULT_COMPARISON_PROCESS,
+                        help="MC process whose SF is overlaid between years "
+                             f"(default: {DEFAULT_COMPARISON_PROCESS})")
     args = parser.parse_args()
 
-    os.makedirs(args.out_dir, exist_ok=True)
+    per_year = {}
+    for year in args.years:
+        templates_dir = (os.path.join(args.templates_base_dir, year)
+                         if args.templates_base_dir
+                         else get_local_merged_templates_dir(year))
+        data_hists, mc_hists = load_year(year, templates_dir)
+        per_year[year] = (data_hists, mc_hists)
+        process_year(year, data_hists, mc_hists, os.path.join(args.out_dir, year))
 
-    data_path = os.path.join(args.templates_dir, DATA_FILE)
-    print(f"Loading data: {data_path}")
-    data_hists = load_process(data_path)
-
-    mc_hists = {}
-    for label, fname in MC_FILES.items():
-        path = os.path.join(args.templates_dir, fname)
-        if not os.path.exists(path):
-            print(f"  [skip] {path} not found")
-            continue
-        mc_hists[label] = load_process(path)
-
-    print("\n=== Closure test: eff_OR direct (2D) vs decomposition ===")
-    print("data (Muon2024):")
-    closure_test(data_hists, "data")
-    for label, hists in mc_hists.items():
-        closure_test(hists, label)
-
-    plot_trigger_efficiency_and_sf(
-        data_hists, mc_hists, "dijet_total", "dijet_pass", "$m_{jj}$ [GeV]",
-        DIJET_TRIGGER_SHORT,
-        os.path.join(args.out_dir, "dijet_efficiency_sf.png"),
-    )
-    plot_trigger_efficiency_and_sf(
-        data_hists, mc_hists, "pnetbb_total", "pnetbb_pass", "h candidate Xbb",
-        f"{PNETBB_TRIGGER_SHORT}\nand not {DIJET_TRIGGER_SHORT}",
-        os.path.join(args.out_dir, "pnetbb_efficiency_sf.png"),
-    )
-
-    or_legend_title = f"{DIJET_TRIGGER_SHORT}\nOR {PNETBB_TRIGGER_SHORT}"
-    plot_trigger_efficiency_and_sf(
-        data_hists, mc_hists, "or_mjj_total", "or_mjj_pass", "$m_{jj}$ [GeV]",
-        or_legend_title,
-        os.path.join(args.out_dir, "or_efficiency_sf_mjj.png"),
-    )
-    plot_trigger_efficiency_and_sf(
-        data_hists, mc_hists, "or_xbb_total", "or_xbb_pass", "h candidate Xbb",
-        or_legend_title,
-        os.path.join(args.out_dir, "or_efficiency_sf_xbb.png"),
-    )
-
-    plot_2d_efficiency_map(
-        data_hists, "Data trigger efficiency",
-        os.path.join(args.out_dir, "or_efficiency_2d_data.png"),
-    )
-    if "QCD" in mc_hists:
-        plot_2d_efficiency_map(
-            mc_hists["QCD"], "QCD trigger efficiency",
-            os.path.join(args.out_dir, "or_efficiency_2d_qcd.png"),
-        )
+    if len(per_year) > 1:
+        comparison_dir = os.path.join(args.out_dir, "comparison")
+        os.makedirs(comparison_dir, exist_ok=True)
+        print(f"\n=== Year comparison (SF vs {args.comparison_process}) ===")
+        for basename, total_key, pass_key, x_label, legend_title in MEASUREMENTS:
+            plot_year_comparison(
+                per_year, total_key, pass_key, x_label, legend_title,
+                os.path.join(comparison_dir, f"{basename}_by_year.png"),
+                args.comparison_process,
+            )
 
 
 if __name__ == "__main__":

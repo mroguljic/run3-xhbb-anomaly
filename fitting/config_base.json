@@ -1,0 +1,183 @@
+{
+    "NAME": "XHbbYaj",
+    "GLOBAL": {
+        "path": "",
+        "FILE": "templates_$process.root",
+        "HIST": "template_$region_nom",
+        "HIST_UP": "template_$region_$syst__up",
+        "HIST_DOWN": "template_$region_$syst__down"
+    },
+    "PROCESSES": {
+        "data_obs": {
+            "SYSTEMATICS": [],
+            "SCALE": 1.0,
+            "COLOR": "black",
+            "TYPE": "DATA",
+            "ALIAS": "JetMET",
+            "TITLE": "Data",
+            "LOC": "path/FILE:HIST"
+        },
+        "TT": {
+            "SYSTEMATICS": [
+                "lumi",
+                "JES",
+                "JER",
+                "PileUp",
+                "PDF",
+                "InitialStateRadiation",
+                "FinalStateRadiation",
+                "QCDscale",
+                "TTxsec"
+            ],
+            "SCALE": 1.0,
+            "COLOR": "red",
+            "TYPE": "BKG",
+            "ALIAS": "TT",
+            "TITLE": "t#bar{t}",
+            "LOC": "path/FILE:HIST"
+        },
+        "ZJets": {
+            "SYSTEMATICS": [
+                "lumi",
+                "JES",
+                "JER",
+                "PileUp",
+                "PDF",
+                "InitialStateRadiation",
+                "FinalStateRadiation",
+                "QCDscale"
+            ],
+            "SCALE": 1.0,
+            "COLOR": "blue",
+            "TYPE": "BKG",
+            "ALIAS": "ZJets",
+            "TITLE": "Z+jets",
+            "LOC": "path/FILE:HIST"
+        },
+        "WJets": {
+            "SYSTEMATICS": [
+                "lumi",
+                "JES",
+                "JER",
+                "PileUp",
+                "PDF",
+                "InitialStateRadiation",
+                "FinalStateRadiation",
+                "QCDscale"
+            ],
+            "SCALE": 1.0,
+            "COLOR": "green",
+            "TYPE": "BKG",
+            "ALIAS": "WJets",
+            "TITLE": "W+jets",
+            "LOC": "path/FILE:HIST"
+        }
+    },
+    "REGIONS": {},
+    "SYSTEMATICS": {
+        "lumi": {
+            "VAL": 1.014
+        },
+        "TTxsec": {
+            "VAL": 1.05
+        },
+        "JES": {
+            "ALIAS": "JES",
+            "UP": "path/FILE:HIST_UP",
+            "DOWN": "path/FILE:HIST_DOWN",
+            "SIGMA": 1.0
+        },
+        "JER": {
+            "ALIAS": "JER",
+            "UP": "path/FILE:HIST_UP",
+            "DOWN": "path/FILE:HIST_DOWN",
+            "SIGMA": 1.0
+        },
+        "PileUp": {
+            "ALIAS": "PileUp",
+            "UP": "path/FILE:HIST_UP",
+            "DOWN": "path/FILE:HIST_DOWN",
+            "SIGMA": 1.0
+        },
+        "PDF": {
+            "ALIAS": "PDF",
+            "UP": "path/FILE:HIST_UP",
+            "DOWN": "path/FILE:HIST_DOWN",
+            "SIGMA": 1.0
+        },
+        "InitialStateRadiation": {
+            "ALIAS": "ISR",
+            "UP": "path/FILE:HIST_UP",
+            "DOWN": "path/FILE:HIST_DOWN",
+            "SIGMA": 1.0
+        },
+        "FinalStateRadiation": {
+            "ALIAS": "FSR",
+            "UP": "path/FILE:HIST_UP",
+            "DOWN": "path/FILE:HIST_DOWN",
+            "SIGMA": 1.0
+        },
+        "QCDscale": {
+            "ALIAS": "QCDscale",
+            "UP": "path/FILE:HIST_UP",
+            "DOWN": "path/FILE:HIST_DOWN",
+            "SIGMA": 1.0
+        },
+        "XbbSF": {
+            "ALIAS": "XbbSF",
+            "UP": "path/FILE:HIST_UP",
+            "DOWN": "path/FILE:HIST_DOWN",
+            "SIGMA": 1.0
+        }
+    },
+    "BINNING": {
+        "default": {
+            "X": {
+                "NAME": "mjj",
+                "TITLE": "m_{jj} [GeV]",
+                "BINS": [
+                    900,
+                    1000,
+                    1100,
+                    1200,
+                    1300,
+                    1400,
+                    1500,
+                    1600,
+                    1800,
+                    2000,
+                    2200,
+                    2500,
+                    3000,
+                    4000
+                ],
+                "BOUNDARIES": []
+            },
+            "Y": {
+                "NAME": "mjy",
+                "TITLE": "m_{jY} [GeV]",
+                "BINS": [
+                    40,
+                    60,
+                    80,
+                    100,
+                    120,
+                    140,
+                    160,
+                    200,
+                    250,
+                    600
+                ]
+            }
+        }
+    },
+    "OPTIONS": {
+        "haddSignals": true,
+        "plotPrefitSigInFitB": true,
+        "plotTitles": false,
+        "plotTemplateComparisons": false,
+        "plotEvtsPerUnit": true,
+        "year": 2024,
+        "mcstats": false
+    }
+}

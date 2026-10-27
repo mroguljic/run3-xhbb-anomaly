@@ -9,6 +9,7 @@ import re
 import ROOT
 from TIMBER import Analyzer
 from TIMBER.Analyzer import Correction
+from TIMBER.Tools import Common
 
 from analysis_utils import get_n_weighted, is_data, get_pdf_errtype
 import cuts
@@ -65,7 +66,28 @@ WEIGHT_SYSTEMATICS = (
     ("ISRunc", "ISR"),
     ("FSRunc", "FSR"),
     ("QCDscale_uncert", "QCDscale"),
+    ("XbbSF", "XbbSF"),
 )
+
+
+def add_xbb_sf(analyzer: Analyzer, year: str) -> None:
+    """Register the H-candidate Xbb efficiency SF (MC only).
+
+    Applied only when the H candidate is a genuine X->bb jet (b and anti-b from the same
+    H or Y within dR < 0.8), which in our samples means signal; everything else gets 1.
+    The SF is evaluated at the nominal H pT, also for the JES/JER-varied templates.
+    Unmeasured Xbb 0.5-0.95 has SF 1, see corrections/make_xbb_sf.py.
+    """
+    Common.CompileCpp("TIMBER_modules/GenMatching.cc")
+    analyzer.Define(
+        "h_cand_is_gen_bb",
+        "IsGenBBJet(FatJet_eta[h_cand_idx], FatJet_phi[h_cand_idx], lund_gen_eta, lund_gen_phi,"
+        " lund_gen_pdgId, lund_gen_mothIdx, lund_gen_mothPdgId, 0.8)",
+    )
+    xbb_sf_file = corrections_paths.get_correction_path(year, "XbbSF")
+    eval_args = {"h_pt": "h_cand_pt_nom", "h_xbb": "h_cand_xbb", "h_is_gen_bb": "h_cand_is_gen_bb"}
+    xbb_sf = Correction("XbbSF", "TIMBER_modules/XbbSF_weight.cc", [xbb_sf_file, "xbb_sf"], corrtype="weight")
+    analyzer.AddCorrection(xbb_sf, eval_args)
 
 
 def define_common_columns(analyzer: Analyzer, data_flag: bool, year: str) -> None:
@@ -495,7 +517,8 @@ def fill_templates_and_diagnostics(input_file_path: str, output_file_path: str, 
         pu = Correction("PileUp_Corr", "TIMBER/Framework/src/PileUp_correctionlib_weight.cc", [pileup_file, collisions, analyzer.isData], corrtype="weight")
         evalargs = {"Pileup_nTrueInt": "Pileup_nTrueInt"}
         analyzer.AddCorrection(pu, evalargs)
-        analyzer.Define("nominal_weight", "event_weight * PileUp_Corr__nom")
+        add_xbb_sf(analyzer, year)
+        analyzer.Define("nominal_weight", "event_weight * PileUp_Corr__nom * XbbSF__nom")
     else:
         analyzer.Define("nominal_weight", "event_weight")
 
