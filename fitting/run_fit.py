@@ -26,6 +26,7 @@ import sys
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+import fit_inputs  # noqa: E402
 import initial_rpf  # noqa: E402
 from make_config import lumi_text, resolve_config  # noqa: E402
 from signal_points import SIGNALS  # noqa: E402
@@ -149,12 +150,13 @@ def _tt_pass_fraction(templates_dir, fail_region, pass_region, binning):
 def add_tt_mistag_rateparams(card_path, fail_region, pass_region, tt_pass_fraction):
     """Let the TT Xbb mistag float in the fit, keeping the total TT yield fixed (as in Run 2).
 
-    The Pass-region TT yield gets a free multiplier in [0, 3]; the Fail region compensates,
+    The Pass-region TT yield gets a free multiplier in [0, 10]; the Fail region compensates,
     (1 - eps*m)/(1 - eps) with eps the pre-fit TT pass fraction, so Pass + Fail is unchanged.
-    The TT normalisation itself is constrained by TTxsec and LundTT.
+    The TT normalisation itself is constrained by TTxsec and LundTT. Run 2 used [0, 3], but
+    the CR fit sits at ~3 and a parameter on its bound upsets the minimiser.
     """
     lines = [
-        "TTXbbMistag rateParam %s_Region* TT 1.0 [0.0,3.0]\n" % pass_region,
+        "TTXbbMistag rateParam %s_Region* TT 1.0 [0.0,10.0]\n" % pass_region,
         "TTXbbMistagFail rateParam %s_Region* TT (1-%.6g*@0)/(1-%.6g) TTXbbMistag\n"
         % (fail_region, tt_pass_fraction, tt_pass_fraction),
     ]
@@ -185,7 +187,11 @@ def _load_twoD(region):
 
 
 def cmd_make(args):
-    """Build the RooWorkspace: read templates, rebin, and book the TFs."""
+    """Build the RooWorkspace: read templates, rebin, and book the TFs.
+
+    2DAlphabet reads fit-binned copies of the merged templates in <area>/inputs, with
+    negative MC bins zeroed at the fit binning (fit_inputs.py, log in clamp_log.json).
+    """
     from TwoDAlphabet.alphawrap import BinnedDistribution, ParametricFunction
     from TwoDAlphabet.twoDalphabet import TwoDAlphabet
 
@@ -205,7 +211,9 @@ def cmd_make(args):
     config_path = resolve_config(
         args.templates_dir, fail_region, pass_region, SIGNALS,
         Path("configs") / ("%s.json" % args.area), options=options,
+        inputs_dir=Path(args.area) / "inputs",
     )
+    fit_inputs.prepare(config_path, args.templates_dir)
     twoD = TwoDAlphabet(args.area, config_path, loadPrevious=False)
 
     # data - (non-QCD MC backgrounds), per region: what the TF actually models.

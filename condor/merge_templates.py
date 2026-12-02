@@ -9,6 +9,20 @@ Reads a template manifest and produces one merged template ROOT file per process
 Output destination is derived from condor config:
   get_templates_dir(<year>)/<process>/<merged_filename>
 
+Several manifests of the same year can be passed together (e.g. a production manifest and
+a later top-up), so a group rule sees every process that belongs to the group.
+
+With --combine-years, it instead sums already-merged per-year files (the local copies
+under condor/output/templates/merged/<year>) into one combined period, by default
+merged/Run3, the fit input. MC was scaled to each year's luminosity in the per-year merge,
+so the sum needs no further scaling. Per-year data groups lose their year suffix
+(JetMET2024 + JetMET2025 -> JetMET); per-era data files are not combined.
+
+Every merged MC file gets a negative-bin check of its 2D templates (template_*). It only
+reports (on screen and in the --report JSON); the files are not modified. Negative bins
+from negative-weight MC mostly cancel in the year/process sums and in the fit binning; the
+fit inputs are made non-negative at the fit binning by fitting/fit_inputs.py.
+
 Examples:
     python3 merge_templates.py --manifest template_manifest_2024.json
 
@@ -16,6 +30,8 @@ Examples:
         --processes TTto4Q QCD-4Jets_HT-800to1000
 
     python3 merge_templates.py --manifest template_manifest_2024.json --dry-run
+
+    python3 merge_templates.py --combine-years 2024 2025
 """
 
 import argparse
@@ -37,14 +53,20 @@ from condor.config import get_local_merged_templates_dir, get_templates_dir, get
 from filelists.xsecs import get_int_lumi, get_xsec
 import ROOT
 
+# "{year}" is replaced by the manifest's year, in these and in --group-rule arguments.
 DEFAULT_GROUP_RULES = [
-    "JetMET2024=JetMET*_2024*",
-    "Muon2024=Muon*_2024*",
+    "JetMET{year}=JetMET*_{year}*",
+    "Muon{year}=Muon*_{year}*",
     "QCD=QCD*",
     "TT=TT*",
     "ZJets=Zto*Q*", # wildcard for VJets in case we want to add 3Jets later
-    "WJets=Wto*Q*"
+    "WJets=Wto*Q*",
+    "Higgs=*Hto2B*",  # SM H->bb (VH, ggZH, ggH, VBF, ttH): one MC background in the fit
 ]
+
+# Default name of the combined period written by --combine-years. Keep in step with
+# plotting/config.py COMBINED_PERIODS and fitting/run_fit.py DEFAULT_TEMPLATE_DIR.
+DEFAULT_COMBINED_NAME = "Run3"
 
 
 @dataclass
@@ -64,6 +86,8 @@ class ProcessMergeResult:
     local_output_path: Optional[str] = None
     scale_factor: Optional[float] = None
     error: Optional[str] = None
+    # Per 2D template with negative bins: n_negative, sum_negative, integral
+    negative_bins: Dict[str, Dict[str, float]] = field(default_factory=dict)
 
 
 @dataclass
@@ -214,6 +238,59 @@ def scale_merged_mc_template(template_file_path: str, process: str, year: str) -
     return scale_factor
 
 
+def negative_bin_report(root_file_path: str) -> Dict[str, Dict[str, float]]:
+    """Negative bins of every 2D template (template_*) in a file, for those that have any."""
+    report: Dict[str, Dict[str, float]] = {}
+    root_file = ROOT.TFile.Open(root_file_path, "READ")
+    if not root_file or root_file.IsZombie():
+        raise RuntimeError(f"Could not open '{root_file_path}' for the negative-bin check")
+    for key in root_file.GetListOfKeys():
+        name = key.GetName()
+        if not name.startswith("template_") or not ROOT.TClass.GetClass(key.GetClassName()).InheritsFrom("TH2"):
+            continue
+        hist = root_file.Get(name)
+        negatives = [
+            hist.GetBinContent(i, j)
+            for i in range(1, hist.GetNbinsX() + 1)
+            for j in range(1, hist.GetNbinsY() + 1)
+            if hist.GetBinContent(i, j) < 0
+        ]
+        if negatives:
+            report[name] = {
+                "n_negative": len(negatives),
+                "sum_negative": float(sum(negatives)),
+                "integral": float(hist.Integral()),
+            }
+    root_file.Close()
+    return report
+
+
+def describe_negative_bins(report: Dict[str, Dict[str, float]]) -> str:
+    """One-line summary of a negative_bin_report: count, and the worst template by fraction."""
+    def fraction(entry: Dict[str, float]) -> float:
+        return -entry["sum_negative"] / entry["integral"] if entry["integral"] > 0 else float("inf")
+
+    worst_name, worst = max(report.items(), key=lambda item: fraction(item[1]))
+    return (
+        f"negative bins in {len(report)} template(s); worst {worst_name}: "
+        f"{worst['n_negative']} bins, {worst['sum_negative']:.4g} = {100 * fraction(worst):.2f}% "
+        f"of {worst['integral']:.4g}"
+    )
+
+
+def check_negative_bins(result: ProcessMergeResult) -> None:
+    """Fill result.negative_bins from the local output of an MC merge."""
+    if is_data_process(result.process) or result.status not in ("ok", "skipped-existing"):
+        return
+    path = result.local_output_path
+    if not path or not os.path.exists(path):
+        return
+    try:
+        result.negative_bins = negative_bin_report(path)
+    except Exception as exc:
+        print(f"  [WARN] {result.process}: negative-bin check failed: {exc}")
+
+
 def get_local_output_path(process: str, output_name_template: str, year: str) -> str:
     """Return the local merged template destination for a process or group."""
     return str(Path(get_local_merged_templates_dir(year)) / output_name_template.format(process=process))
@@ -223,6 +300,27 @@ def copy_output_to_local(output_eos_path: str, local_output_path: str) -> None:
     """Copy one merged EOS output to the configured local results directory."""
     os.makedirs(str(Path(local_output_path).parent), exist_ok=True)
     run_xrdcp(output_eos_path, local_output_path)
+
+
+def combine_manifests(manifests: List[dict]) -> dict:
+    """Merge the datasets of several template manifests of the same year into one manifest."""
+    if len(manifests) == 1:
+        return manifests[0]
+    years = {str(manifest.get("year")) for manifest in manifests}
+    if len(years) != 1:
+        raise ValueError(f"Manifests are from different years: {', '.join(sorted(years))}")
+    combined = dict(manifests[0])
+    combined["datasets"] = {}
+    for manifest in manifests:
+        for dataset_key, dataset_info in manifest.get("datasets", {}).items():
+            if dataset_key in combined["datasets"] and combined["datasets"][dataset_key] != dataset_info:
+                raise ValueError(
+                    f"Dataset '{dataset_key}' appears with different content in "
+                    f"'{manifest.get('_source_path')}' and an earlier manifest"
+                )
+            combined["datasets"][dataset_key] = dataset_info
+    combined["_source_path"] = ", ".join(str(manifest.get("_source_path")) for manifest in manifests)
+    return combined
 
 
 def build_process_inputs(manifest: dict) -> Dict[str, List[str]]:
@@ -244,13 +342,14 @@ def build_process_inputs(manifest: dict) -> Dict[str, List[str]]:
     return grouped
 
 
-def parse_group_rules(group_rules: Optional[List[str]]) -> Dict[str, List[str]]:
-    """Parse group rules like TARGET=PATTERN1,PATTERN2 into a mapping."""
+def parse_group_rules(group_rules: Optional[List[str]], year: str = "") -> Dict[str, List[str]]:
+    """Parse group rules like TARGET=PATTERN1,PATTERN2 into a mapping ("{year}" -> year)."""
     parsed: Dict[str, List[str]] = {}
     if not group_rules:
         return parsed
 
     for rule in group_rules:
+        rule = rule.replace("{year}", year)
         if "=" not in rule:
             raise ValueError(f"Invalid group rule '{rule}'. Expected TARGET=PATTERN[,PATTERN...]")
         target, patterns_raw = rule.split("=", 1)
@@ -420,6 +519,7 @@ def merge_all_processes(
             dry_run=dry_run,
             overwrite=overwrite,
         )
+        check_negative_bins(result)
         summary.add(result)
 
         if result.status != "failed":
@@ -435,9 +535,11 @@ def merge_all_processes(
                 print(f"  [SKIP] {process}: {result.status} ({result.n_inputs_valid} valid inputs){local_note}")
             else:
                 print(f"  [FAIL] {process}: {result.error}")
+            if result.negative_bins:
+                print(f"         {describe_negative_bins(result.negative_bins)}")
 
     if merge_groups:
-        parsed_rules = parse_group_rules(group_rules)
+        parsed_rules = parse_group_rules(group_rules, year)
         grouped_targets = build_group_inputs(
             process_inputs=merged_process_outputs,
             group_rule_map=parsed_rules,
@@ -459,6 +561,7 @@ def merge_all_processes(
                 overwrite=overwrite,
             )
             result.merge_level = "group"
+            check_negative_bins(result)
             summary.add(result)
 
             if verbose:
@@ -470,6 +573,100 @@ def merge_all_processes(
                     print(f"  [SKIP] {group_name}: {result.status} ({result.n_inputs_valid} valid inputs){local_note}")
                 else:
                     print(f"  [FAIL] {group_name}: {result.error}")
+                if result.negative_bins:
+                    print(f"         {describe_negative_bins(result.negative_bins)}")
+
+    return summary
+
+
+def combined_target_name(process: str, year: str) -> Optional[str]:
+    """Name of a per-year merged process in the combined period, or None to leave it out.
+
+    MC keeps its name. Data groups carry the year (JetMET2024) and lose it; per-era data
+    files (JetMET0_2024C_v1) are left out, since the groups already sum them.
+    """
+    if not is_data_process(process):
+        return process
+    if process.endswith(year):
+        return process[: -len(year)]
+    return None
+
+
+def combine_years(
+    years: List[str],
+    combined_name: str = DEFAULT_COMBINED_NAME,
+    output_dir: Optional[str] = None,
+    dry_run: bool = False,
+    overwrite: bool = False,
+    verbose: bool = True,
+) -> MergeSummary:
+    """hadd the local per-year merged templates into one combined period (local files only)."""
+    out_dir = Path(output_dir) if output_dir else Path(get_local_merged_templates_dir(combined_name))
+    summary = MergeSummary(manifest_path=f"combine-years {' '.join(years)} -> {out_dir}")
+
+    inputs: Dict[str, Dict[str, str]] = {}  # target -> {year: path}
+    for year in years:
+        year_dir = Path(get_local_merged_templates_dir(year))
+        if not year_dir.is_dir():
+            raise ValueError(f"No merged templates for {year}: {year_dir}")
+        for path in sorted(year_dir.glob("templates_*.root")):
+            target = combined_target_name(path.stem[len("templates_"):], year)
+            if target is not None:
+                inputs.setdefault(target, {})[year] = str(path)
+
+    if not dry_run:
+        out_dir.mkdir(parents=True, exist_ok=True)
+
+    for target in sorted(inputs):
+        by_year = inputs[target]
+        output_path = str(out_dir / f"templates_{target}.root")
+        result = ProcessMergeResult(
+            process=target,
+            output_path=output_path,
+            merge_level="combine",
+            all_inputs=[by_year[year] for year in years if year in by_year],
+            local_output_path=output_path,
+        )
+        result.valid_inputs = list(result.all_inputs)
+        result.n_inputs_total = result.n_inputs_valid = len(result.all_inputs)
+        missing = [year for year in years if year not in by_year]
+
+        if missing:
+            result.status = "skipped-missing-years"
+            result.error = f"No merged file for {', '.join(missing)}"
+        elif os.path.exists(output_path) and not overwrite:
+            result.status = "skipped-existing"
+            result.action = "skip"
+        elif dry_run:
+            result.status = "skipped-dry-run"
+            result.action = "merge"
+        else:
+            try:
+                # hadd into a temporary file next to the output, so a failure never leaves
+                # a truncated file under the final name.
+                with tempfile.TemporaryDirectory(prefix=f"combine_{target}_", dir=str(out_dir)) as temp_dir:
+                    temp_output = str(Path(temp_dir) / Path(output_path).name)
+                    run_hadd(temp_output, result.all_inputs)
+                    os.replace(temp_output, output_path)
+                result.status = "ok"
+                result.action = "merge"
+            except Exception as exc:
+                result.status = "failed"
+                result.error = str(exc)
+
+        check_negative_bins(result)
+        summary.add(result)
+
+        if verbose:
+            if result.status == "ok":
+                print(f"  [OK] {target}: {' + '.join(years)} -> {output_path}")
+            elif result.status.startswith("skipped"):
+                note = f" ({result.error})" if result.error else ""
+                print(f"  [SKIP] {target}: {result.status}{note}")
+            else:
+                print(f"  [FAIL] {target}: {result.error}")
+            if result.negative_bins:
+                print(f"         {describe_negative_bins(result.negative_bins)}")
 
     return summary
 
@@ -484,11 +681,31 @@ Examples:
   python3 merge_templates.py --manifest template_manifest_2024.json
   python3 merge_templates.py --manifest template_manifest_2024.json --dry-run
   python3 merge_templates.py --manifest template_manifest_2024.json --processes TTto4Q
-    python3 merge_templates.py --manifest template_manifest_2024.json --merge-groups
-    python3 merge_templates.py --manifest template_manifest_2024.json --merge-groups --group-rule JetMET2024=JetMET*_2024* --group-rule TT=TT*
+  python3 merge_templates.py --manifest template_manifest_2024.json --merge-groups
+  python3 merge_templates.py --manifest template_manifest_2024.json --merge-groups --group-rule JetMET{year}=JetMET*_{year}* --group-rule TT=TT*
+  python3 merge_templates.py --manifest template_manifest_2024_hvv.json template_manifest_2024_hvv_ggh.json \
+      --merge-groups --group-rule Higgs=*Hto2B* --processes ...
+  python3 merge_templates.py --combine-years 2024 2025
         """,
     )
-    parser.add_argument("--manifest", required=True, help="Path to template manifest JSON")
+    mode = parser.add_mutually_exclusive_group(required=True)
+    mode.add_argument("--manifest", nargs="+", help="Template manifest JSON(s), all of the same year")
+    mode.add_argument(
+        "--combine-years",
+        nargs="+",
+        metavar="YEAR",
+        help="Sum the local per-year merged templates of these years into one combined period",
+    )
+    parser.add_argument(
+        "--combined-name",
+        default=DEFAULT_COMBINED_NAME,
+        help="Name of the combined period, i.e. its directory under the local merged dir (default: %(default)s)",
+    )
+    parser.add_argument(
+        "--combined-dir",
+        default=None,
+        help="Write the combined files here instead of the local merged/<combined-name> directory",
+    )
     parser.add_argument("--processes", nargs="+", default=None, help="Only merge these processes")
     parser.add_argument(
         "--output-name-template",
@@ -498,13 +715,13 @@ Examples:
     parser.add_argument(
         "--merge-groups",
         action="store_true",
-        help="Also produce grouped merges using wildcard rules (defaults: JetMET2024=JetMET*_2024*, Muon2024=Muon*_2024*, QCD, TT)",
+        help="Also produce grouped merges using wildcard rules (defaults: " + ", ".join(DEFAULT_GROUP_RULES) + ")",
     )
     parser.add_argument(
         "--group-rule",
         action="append",
         default=None,
-        help="Grouping rule TARGET=PATTERN[,PATTERN...] (repeatable), e.g. JetMET2024=JetMET*_2024*",
+        help="Grouping rule TARGET=PATTERN[,PATTERN...] (repeatable); {year} is replaced by the manifest year, e.g. JetMET{year}=JetMET*_{year}*",
     )
     parser.add_argument(
         "--group-output-name-template",
@@ -518,7 +735,7 @@ Examples:
 
     args = parser.parse_args()
 
-    if not args.dry_run and shutil.which("xrdcp") is None:
+    if not args.dry_run and args.manifest and shutil.which("xrdcp") is None:
         print("ERROR: xrdcp command not found in PATH")
         return 1
 
@@ -526,47 +743,78 @@ Examples:
         print("ERROR: hadd command not found in PATH")
         return 1
 
-    try:
-        with open(args.manifest) as file_handle:
-            manifest = json.load(file_handle)
-        manifest["_source_path"] = args.manifest
-    except FileNotFoundError:
-        print(f"ERROR: manifest not found: {args.manifest}")
-        return 1
-    except json.JSONDecodeError as exc:
-        print(f"ERROR: failed to parse manifest: {exc}")
-        return 1
-
-    print("=" * 80)
-    print("Template Merge")
-    print("=" * 80)
-    print(f"Manifest:   {args.manifest}")
-    print(f"Campaign:   {manifest.get('campaign', 'unknown')}")
-    print(f"Year:       {manifest.get('year', 'unknown')}")
-    print(f"Dry run:    {'yes' if args.dry_run else 'no'}")
-    print(f"Overwrite:  {'yes' if args.overwrite else 'no'}")
-    if args.merge_groups:
-        active_group_rules = args.group_rule if args.group_rule else DEFAULT_GROUP_RULES
-        print(f"Group merge: yes ({'; '.join(active_group_rules)})")
+    if args.combine_years:
+        print("=" * 80)
+        print("Template year combination")
+        print("=" * 80)
+        print(f"Years:      {' + '.join(args.combine_years)}")
+        print(f"Output:     {args.combined_dir or get_local_merged_templates_dir(args.combined_name)}")
+        print(f"Dry run:    {'yes' if args.dry_run else 'no'}")
+        print(f"Overwrite:  {'yes' if args.overwrite else 'no'}")
+        print("=" * 80 + "\n")
+        try:
+            summary = combine_years(
+                years=args.combine_years,
+                combined_name=args.combined_name,
+                output_dir=args.combined_dir,
+                dry_run=args.dry_run,
+                overwrite=args.overwrite,
+                verbose=not args.quiet,
+            )
+        except ValueError as exc:
+            print(f"ERROR: {exc}")
+            return 1
     else:
-        print("Group merge: no")
-    print("=" * 80 + "\n")
+        manifests = []
+        for manifest_path in args.manifest:
+            try:
+                with open(manifest_path) as file_handle:
+                    manifest = json.load(file_handle)
+                manifest["_source_path"] = manifest_path
+                manifests.append(manifest)
+            except FileNotFoundError:
+                print(f"ERROR: manifest not found: {manifest_path}")
+                return 1
+            except json.JSONDecodeError as exc:
+                print(f"ERROR: failed to parse manifest {manifest_path}: {exc}")
+                return 1
+        try:
+            manifest = combine_manifests(manifests)
+        except ValueError as exc:
+            print(f"ERROR: {exc}")
+            return 1
 
-    try:
-        summary = merge_all_processes(
-            manifest=manifest,
-            processes=args.processes,
-            output_name_template=args.output_name_template,
-            merge_groups=args.merge_groups,
-            group_rules=args.group_rule if args.group_rule else DEFAULT_GROUP_RULES,
-            group_output_name_template=args.group_output_name_template,
-            dry_run=args.dry_run,
-            overwrite=args.overwrite,
-            verbose=not args.quiet,
-        )
-    except ValueError as exc:
-        print(f"ERROR: {exc}")
-        return 1
+        print("=" * 80)
+        print("Template Merge")
+        print("=" * 80)
+        print(f"Manifest:   {manifest['_source_path']}")
+        print(f"Campaign:   {manifest.get('campaign', 'unknown')}")
+        print(f"Year:       {manifest.get('year', 'unknown')}")
+        print(f"Dry run:    {'yes' if args.dry_run else 'no'}")
+        print(f"Overwrite:  {'yes' if args.overwrite else 'no'}")
+        if args.merge_groups:
+            active_group_rules = args.group_rule if args.group_rule else DEFAULT_GROUP_RULES
+            year = str(manifest.get("year", ""))
+            print(f"Group merge: yes ({'; '.join(rule.replace('{year}', year) for rule in active_group_rules)})")
+        else:
+            print("Group merge: no")
+        print("=" * 80 + "\n")
+
+        try:
+            summary = merge_all_processes(
+                manifest=manifest,
+                processes=args.processes,
+                output_name_template=args.output_name_template,
+                merge_groups=args.merge_groups,
+                group_rules=args.group_rule if args.group_rule else DEFAULT_GROUP_RULES,
+                group_output_name_template=args.group_output_name_template,
+                dry_run=args.dry_run,
+                overwrite=args.overwrite,
+                verbose=not args.quiet,
+            )
+        except ValueError as exc:
+            print(f"ERROR: {exc}")
+            return 1
 
     print("\n" + "=" * 80)
     print("Summary")
@@ -576,6 +824,8 @@ Examples:
     print(f"  Copied:            {summary.n_copied}")
     print(f"  Skipped:           {summary.n_skipped}")
     print(f"  Failed:            {summary.n_failed}")
+    with_negative = [r.process for r in summary.results.values() if r.negative_bins]
+    print(f"  With negative bins: {len(with_negative)}{' (' + ', '.join(with_negative) + ')' if with_negative else ''}")
 
     if args.report:
         serialisable = {

@@ -20,3 +20,5 @@ investigation/
 trigger_studies/hists/
 trigger_studies/plots/
 trigger_studies/sf/plots/
+*.pdf
+condor/output/

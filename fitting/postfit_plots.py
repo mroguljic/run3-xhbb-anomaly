@@ -62,9 +62,17 @@ AXIS_LABELS = {"x": r"$m_{jj}$ [GeV]", "y": r"$m_{jY}$ [GeV]"}
 # the alias rather than an entry in PROCESSES.
 PROCESS_ALIASES = {"data_obs": "data", "Background": "QCD"}
 
+# Fit processes with no entry in plotting/config.py PROCESSES (the data/MC plots do not
+# show them).
+FIT_ONLY_STYLES = {
+    "Higgs": (r"H$\rightarrow$b$\bar{\rm b}$", "#964a8b", "bkg"),
+}
+
 
 def _style(process):
     """Return (label, color, kind) for a post-fit process name."""
+    if process in FIT_ONLY_STYLES:
+        return FIT_ONLY_STYLES[process]
     key = "QCD" if process.startswith("Background") else PROCESS_ALIASES.get(process, process)
     if key in PROCESSES:
         entry = PROCESSES[key]

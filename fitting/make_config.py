@@ -5,6 +5,9 @@ background processes, systematics, binning). What does change -- the template
 directory, the fail/pass region pair and the signal processes -- is filled in
 here.
 
+2DAlphabet reads its templates from `inputs_dir` (fit-binned, non-negative copies written
+by fit_inputs.py); everything else here (Lund SF yields) reads the merged `templates_dir`.
+
 This is done in our own code rather than with 2DAlphabet's `findreplace`
 argument: that routes through TwoDAlphabet.config.config_loop_replace, which
 reassigns dictionary keys while iterating the same dictionary, and so raises
@@ -29,6 +32,10 @@ FIT_YEARS = ("2024", "2025")
 # TT systematics that do not apply to the signals
 TT_ONLY_SYSTEMATICS = ("TTxsec", "LundTT")
 
+# Background processes taken from MC (the rest is the data-driven TF estimate). "Higgs" is
+# the sum of the SM H->bb samples (merge_templates.py group rule Higgs=*Hto2B*).
+MC_BACKGROUNDS = ("TT", "Higgs")
+
 
 def _report_lund(process, sf):
     print("  Lund SF %-14s %.3f +%.3f/-%.3f%s"
@@ -50,11 +57,14 @@ def lumi_text():
     return r"%.0f $fb^{-1}$ (13.6 TeV)" % total_fb
 
 
-def resolve_config(templates_dir, fail_region, pass_region, signals, out_path, options=None):
+def resolve_config(templates_dir, fail_region, pass_region, signals, out_path, options=None,
+                   inputs_dir=None):
     """Write the config for one fit and return the path it was written to.
 
     `options` overrides entries of the OPTIONS block, so a variation (say mcstats on
     versus off) can be built into its own working area without editing the base config.
+    `inputs_dir` is where 2DAlphabet reads the templates (GLOBAL.path); by default the
+    merged `templates_dir` itself.
     """
     with open(str(CONFIG_BASE)) as base_file:
         config = json.load(base_file)
@@ -67,7 +77,7 @@ def resolve_config(templates_dir, fail_region, pass_region, signals, out_path, o
     # option added to 2DAlphabet (jhu-tools/2DAlphabet master + local patch).
     config["OPTIONS"]["mcstats_exclude_regions"] = [fail_region]
 
-    config["GLOBAL"]["path"] = str(Path(templates_dir).resolve())
+    config["GLOBAL"]["path"] = str(Path(inputs_dir or templates_dir).resolve())
 
     # Lund-plane Y anti-QCD SF (lund_sfs.py): applied as SCALE, its uncertainty as an
     # asymmetric lnN. The Y region is that of the fit, so the CR fit uses the Control SF
@@ -97,11 +107,13 @@ def resolve_config(templates_dir, fail_region, pass_region, signals, out_path, o
             "LOC": "path/FILE:HIST",
         }
 
-    # Only TT is taken from MC. Z/W+jets are non-resonant in (m_jj, m_jY) -- the Z peak
-    # sits in the integrated H mass -- so they are left in the data-driven background and
+    # TT and SM H->bb are taken from MC. Z/W+jets are non-resonant in (m_jj, m_jY) -- the Z
+    # peak sits in the integrated H mass -- so they are left in the data-driven background and
     # absorbed by the TF, instead of injecting their sparse MC templates (Z alone is ~20%
     # of PC, mostly from few-event bins). Their PROCESSES entries are kept for switching back.
-    processes = ["TT"] + list(signals)
+    # H->bb has a genuine bb H candidate, so it passes the Xbb tag far more often than QCD
+    # and the TF cannot absorb it; VH also peaks in m_jY at the W/Z mass.
+    processes = list(MC_BACKGROUNDS) + list(signals)
     config["REGIONS"] = {
         region: {"PROCESSES": processes, "BINNING": "default"}
         for region in (fail_region, pass_region)

@@ -36,6 +36,26 @@
             "TITLE": "t#bar{t}",
             "LOC": "path/FILE:HIST"
         },
+        "Higgs": {
+            "SYSTEMATICS": [
+                "lumi",
+                "JES",
+                "JER",
+                "PileUp",
+                "PDF",
+                "InitialStateRadiation",
+                "FinalStateRadiation",
+                "QCDscale",
+                "XbbSF",
+                "Higgsxsec"
+            ],
+            "SCALE": 1.0,
+            "COLOR": "magenta",
+            "TYPE": "BKG",
+            "ALIAS": "Higgs",
+            "TITLE": "H#rightarrow b#bar{b}",
+            "LOC": "path/FILE:HIST"
+        },
         "ZJets": {
             "SYSTEMATICS": [
                 "lumi",
@@ -80,6 +100,9 @@
         },
         "TTxsec": {
             "VAL": 1.05
+        },
+        "Higgsxsec": {
+            "VAL": 1.1
         },
         "JES": {
             "ALIAS": "JES",
